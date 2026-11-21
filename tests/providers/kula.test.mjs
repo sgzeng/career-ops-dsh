@@ -5,7 +5,7 @@ import { pathToFileURL } from 'url';
 
 console.log('\nProvider — kula');
 
-// Minimal item builder mirroring the live feed shape (2026-09-27): one <item>
+// Minimal item builder mirroring the live feed shape: one <item>
 // per posting or per office, a CDATA <description>, and `job:` extension tags.
 function item({ title, link, pubDate = 'Thu, 24 Sep 2026 15:06:30 +0000', category = 'Engineering', description = '<p>Build things.</p>', extra = '' }) {
   return [
@@ -183,6 +183,63 @@ try {
     fail(`posting 103 = ${JSON.stringify(backend)}`);
   }
 
+  // --- identity, employment / workplace type, locations[], salary period
+  if (rd?.externalId === '101' && support?.externalId === '102' && jobs.every((j) => !('listingIdentity' in j))) {
+    pass('parseKulaFeed sets externalId to the link id and never returns a URL-derived listingIdentity');
+  } else {
+    fail(`externalId / listingIdentity: ${JSON.stringify(jobs.map((j) => [j.externalId, j.listingIdentity]))}`);
+  }
+  if (rd?.workplaceType === 'onsite' && support?.workplaceType === 'remote') {
+    pass('parseKulaFeed maps <job:workplace> OFFICE → onsite and REMOTE → remote');
+  } else {
+    fail(`workplaceType = ${JSON.stringify([rd?.workplaceType, support?.workplaceType])}`);
+  }
+  if (JSON.stringify(rd?.locations) === JSON.stringify(['Springfield, Illinois, United States', 'Jakarta, Indonesia'])
+      && JSON.stringify(support?.locations) === JSON.stringify(['United States'])) {
+    pass('parseKulaFeed lists places in locations[] without the "(Remote)" suffix');
+  } else {
+    fail(`locations[] = ${JSON.stringify([rd?.locations, support?.locations])}`);
+  }
+  if (rd?.salary?.period === 'year' && JSON.stringify(rd.salary.posted) === JSON.stringify({ min: 150000, max: 200000 })
+      && support?.salary?.period === 'hour' && JSON.stringify(support.salary.posted) === JSON.stringify({ min: 40, max: 50 })) {
+    pass('parseKulaFeed reports the salary period and the as-posted bounds (not annualized)');
+  } else {
+    fail(`salary period/posted = ${JSON.stringify([rd?.salary, support?.salary])}`);
+  }
+  const typed = parseKulaFeed(feed([
+    item({ title: 'FT', link: 'https://careers.kula.ai/acme/701', extra: '<job:employmentType>FULL_TIME</job:employmentType><job:workplace>HYBRID</job:workplace>' }),
+    item({ title: 'PT', link: 'https://careers.kula.ai/acme/702', extra: '<job:employmentType>PART_TIME</job:employmentType>' }),
+    item({ title: 'Contract', link: 'https://careers.kula.ai/acme/703', extra: '<job:employmentType>CONTRACT</job:employmentType>' }),
+    item({ title: 'Unknown', link: 'https://careers.kula.ai/acme/704', extra: '<job:employmentType>VOLUNTEER</job:employmentType><job:workplace>ELSEWHERE</job:workplace>' }),
+    item({ title: 'Disagree', link: 'https://careers.kula.ai/acme/705/apply', extra: '<job:workplace>OFFICE</job:workplace>' }),
+    item({ title: 'Disagree', link: 'https://careers.kula.ai/acme/705/apply', extra: '<job:workplace>REMOTE</job:workplace>' }),
+  ]), 'acme', 'Acme');
+  const typedBy = Object.fromEntries(typed.map((j) => [j.title, j]));
+  if (typedBy.FT.employmentType === 'full_time' && typedBy.FT.workplaceType === 'hybrid'
+      && typedBy.PT.employmentType === 'part_time' && typedBy.Contract.employmentType === 'contract'
+      && !('employmentType' in typedBy.Unknown) && !('workplaceType' in typedBy.Unknown)
+      && !('workplaceType' in typedBy.Disagree)) {
+    pass('parseKulaFeed normalizes employmentType; unknown or conflicting employment / workplace values are omitted, not guessed');
+  } else {
+    fail(`typed = ${JSON.stringify(typed)}`);
+  }
+  const mixedPeriod = parseKulaFeed(feed([
+    item({ title: 'Mixed', link: 'https://careers.kula.ai/acme/801/apply', extra: salary({ min: '100000', max: '120000' }) }),
+    item({ title: 'Mixed', link: 'https://careers.kula.ai/acme/801/apply', extra: salary({ min: '5000', max: '6000', interval: 'MONTHLY' }) }),
+    item({ title: 'OneSided', link: 'https://careers.kula.ai/acme/802', extra: salary({ min: '90000', max: '' }) }),
+  ]), 'acme', 'Acme');
+  const mixedBy = Object.fromEntries(mixedPeriod.map((j) => [j.title, j.salary]));
+  if (mixedBy.Mixed?.min === 60000 && mixedBy.Mixed.max === 120000 && !('period' in mixedBy.Mixed) && !('posted' in mixedBy.Mixed)) {
+    pass('a posting whose ranges use different intervals keeps the annualized envelope but no period / posted');
+  } else {
+    fail(`mixed-interval salary = ${JSON.stringify(mixedBy.Mixed)}`);
+  }
+  if (mixedBy.OneSided?.min === 90000 && mixedBy.OneSided.max === 90000 && mixedBy.OneSided.period === 'year' && !('posted' in mixedBy.OneSided)) {
+    pass('a one-sided range keeps its annualized fill and period but reports no as-posted bounds');
+  } else {
+    fail(`one-sided salary = ${JSON.stringify(mixedBy.OneSided)}`);
+  }
+
   // --- per-posting variant (one item, several <job:location>, id-only link)
   const perPosting = feed([
     item({
@@ -269,10 +326,10 @@ try {
   }
 
   // --- salary intervals: annual figures filed under a payroll frequency.
-  // Live 2026-09-27: 8 of 8 non-placeholder BI_WEEKLY / SEMI_MONTHLY ranges
-  // carried annual amounts (10xgenomics BI_WEEKLY 164100–222100, JD
-  // "$164,100—$222,100 USD"); ×26 would read as $4.3M and salary_filter would
-  // drop the posting. Such ranges must yield no salary, never a guess.
+  // Observed live: BI_WEEKLY / SEMI_MONTHLY ranges that carry annual amounts
+  // (e.g. BI_WEEKLY 164100–222100, matching the JD's yearly figures); ×26
+  // would read as $4.3M and salary_filter would drop the posting. Such ranges
+  // must yield no salary, never a guess.
   const salaryCase = (n, blocks) => item({ title: `Pay ${n}`, link: `https://careers.kula.ai/acme/${600 + n}`, extra: blocks });
   const pay = Object.fromEntries(parseKulaFeed(feed([
     salaryCase(1, salary({ min: '164100.0', max: '222100.0', interval: 'BI_WEEKLY' })),
@@ -313,7 +370,8 @@ try {
     ['Pay 12', { min: 250000, max: 400000, currency: 'USD' }, 'a YEARLY range at annual magnitude (YEARLY is exempt from the sub-annual guard)'],
   ];
   for (const [title, want, label] of kept) {
-    if (JSON.stringify(pay[title]) === JSON.stringify(want)) pass(`parseKulaFeed keeps ${label}`);
+    const { min, max, currency } = pay[title] || {};
+    if (JSON.stringify({ min, max, currency }) === JSON.stringify(want)) pass(`parseKulaFeed keeps ${label}`);
     else fail(`${title} (${label}) salary = ${JSON.stringify(pay[title])}, want ${JSON.stringify(want)}`);
   }
 
@@ -363,14 +421,20 @@ try {
   else fail('mixed-currency salary should be omitted');
 
   // --- empty / contentless / wrong-shape bodies
-  const emptyCases = [['empty string', ''], ['whitespace', '  \n '], ['null', null], ['a number', 42], ['a channel with no items', feed([])]];
-  for (const [label, body] of emptyCases) {
+  try {
+    const out = parseKulaFeed(feed([]), 'acme', 'Acme');
+    if (Array.isArray(out) && out.length === 0) pass('parseKulaFeed → [] for an RSS channel with no items (an honest empty board)');
+    else fail(`parseKulaFeed(empty channel) returned ${JSON.stringify(out)}`);
+  } catch (err) {
+    fail(`parseKulaFeed(empty channel) threw: ${err.message}`);
+  }
+  for (const [label, body] of [['an empty string', ''], ['whitespace', '  \n '], ['null', null], ['a number', 42], ['an RSS root with no channel', '<rss version="2.0"></rss>'], ['a JSON error body', '{"errors":["err_account_not_found"]}']]) {
     try {
-      const out = parseKulaFeed(body, 'acme', 'Acme');
-      if (Array.isArray(out) && out.length === 0) pass(`parseKulaFeed → [] for ${label}`);
-      else fail(`parseKulaFeed(${label}) returned ${JSON.stringify(out)}`);
+      parseKulaFeed(body, 'acme', 'Acme');
+      fail(`parseKulaFeed must throw for ${label}`);
     } catch (err) {
-      fail(`parseKulaFeed(${label}) threw: ${err.message}`);
+      if (/^kula: Acme: /.test(err.message)) pass(`parseKulaFeed throws a descriptive error for ${label} (not an empty board)`);
+      else fail(`parseKulaFeed(${label}) error message: ${err.message}`);
     }
   }
   try {
@@ -391,6 +455,71 @@ try {
     }
   }
 
+  // --- a body cut off mid-transfer is a broken response, not an empty board
+  const whole201 = feed([item({ title: 'Cut Test', link: 'https://careers.kula.ai/acme/901' })]);
+  const truncatedBodies = [
+    ['opening tags only, cut inside an item', '<rss version="2.0"><channel><item><title>Engineer'],
+    ['cut after a complete item, before </channel>', whole201.slice(0, whole201.indexOf('</channel>'))],
+    ['cut between </channel> and </rss>', whole201.slice(0, whole201.indexOf('</rss>'))],
+    ['an <item> that is never closed', whole201.replace('</item>', '')],
+    ['cut inside a CDATA description', whole201.slice(0, whole201.indexOf('Build things') + 5)],
+  ];
+  for (const [label, body] of truncatedBodies) {
+    try {
+      const out = parseKulaFeed(body, 'acme', 'Acme');
+      fail(`parseKulaFeed must throw for a truncated body (${label}), returned ${JSON.stringify(out)}`);
+    } catch (err) {
+      if (/incomplete or truncated/.test(err.message)) pass(`parseKulaFeed throws on a truncated body: ${label}`);
+      else fail(`truncated body (${label}) error message: ${err.message}`);
+    }
+  }
+  // Markup-looking text inside a CDATA description must not unbalance the count.
+  const cdataItems = parseKulaFeed(feed([item({
+    title: 'Mentions Items',
+    link: 'https://careers.kula.ai/acme/902',
+    description: '<p>Use the &lt;item&gt; tag; literal <item> and </channel> text in the JD.</p>',
+  })]), 'acme', 'Acme');
+  if (cdataItems.length === 1 && cdataItems[0].title === 'Mentions Items') {
+    pass('parseKulaFeed ignores item / channel markup inside a CDATA description when checking the envelope');
+  } else {
+    fail(`CDATA markup feed → ${JSON.stringify(cdataItems)}`);
+  }
+  if (parseKulaFeed(feed([]) + '\n', 'acme', 'Acme').length === 0) pass('a complete channel with zero items, with a trailing newline, stays an empty board');
+  else fail('complete empty channel with trailing newline should return []');
+
+  // --- an untitled item never contributes to a later valid item with the same id
+  const untitledFirst = parseKulaFeed(feed([
+    item({
+      title: '',
+      link: 'https://careers.kula.ai/acme/910/apply',
+      pubDate: 'Mon, 01 Jan 2024 00:00:00 +0000',
+      description: '<p>Malformed row description.</p>',
+      extra: '<job:employmentType>CONTRACT</job:employmentType><job:workplace>REMOTE</job:workplace>'
+        + office({ name: 'Ghost Office', city: 'Nowhere', country: 'Atlantis' })
+        + salary({ min: '1000000', max: '2000000' }),
+    }),
+    item({
+      title: 'Real Role',
+      link: 'https://careers.kula.ai/acme/910/apply',
+      pubDate: 'Fri, 25 Sep 2026 15:19:35 +0000',
+      description: '<p>Real description.</p>',
+      extra: '<job:employmentType>FULL_TIME</job:employmentType><job:workplace>OFFICE</job:workplace>'
+        + office({ name: 'HQ', city: 'Springfield', country: 'United States' }),
+    }),
+  ]), 'acme', 'Acme');
+  const real = untitledFirst.find((j) => j.url.endsWith('/910'));
+  if (untitledFirst.length === 1 && real?.title === 'Real Role' && real.description === 'Real description.'
+      && real.location === 'Springfield, United States' && real.employmentType === 'full_time'
+      && real.workplaceType === 'onsite' && real.postedAt === Date.parse('Fri, 25 Sep 2026 15:19:35 +0000')
+      && real.salary === undefined) {
+    pass('an untitled item for the same job id leaks no description, offices, salary, date or types into the valid item');
+  } else {
+    fail(`untitled-then-valid merge → ${JSON.stringify(untitledFirst)}`);
+  }
+  const untitledOnly = parseKulaFeed(feed([item({ title: '', link: 'https://careers.kula.ai/acme/911' })]), 'acme', 'Acme');
+  if (untitledOnly.length === 0) pass('a feed whose only item is untitled yields no posting (and is not read as a format change)');
+  else fail(`untitled-only feed → ${JSON.stringify(untitledOnly)}`);
+
   // --- hard item cap (the feed is one unpaginated document)
   if (MAX_FEED_ITEMS === 20_000) pass('MAX_FEED_ITEMS is a fixed constant (20000), not taken from the source');
   else fail(`MAX_FEED_ITEMS = ${MAX_FEED_ITEMS}`);
@@ -409,6 +538,14 @@ try {
   } else {
     fail(`capped parse = ${capped?.length} jobs, warnings ${JSON.stringify(warnings)}`);
   }
+  if (capped.truncated?.reason === 'item-cap' && capped.truncated.fetched === 3 && capped.truncated.total === 5) {
+    pass('a feed cut at the item cap carries the canonical jobs.truncated marker (reason item-cap, fetched 3 of 5)');
+  } else {
+    fail(`capped parse truncated marker = ${JSON.stringify(capped?.truncated)}`);
+  }
+  const whole = parseKulaFeed(five, 'acme', 'Acme');
+  if (whole.truncated === undefined) pass('a feed read in full carries no truncated marker');
+  else fail(`full read truncated marker = ${JSON.stringify(whole.truncated)}`);
   // The ceiling holds even against an override: a feed one item past
   // MAX_FEED_ITEMS, parsed with a huge maxItems, still stops at the ceiling.
   const huge = feed(Array.from({ length: MAX_FEED_ITEMS + 1 }, (_, n) => `<item><title>R${n}</title><link>https://careers.kula.ai/acme/${n + 1}</link></item>`));

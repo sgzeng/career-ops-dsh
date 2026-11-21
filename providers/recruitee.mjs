@@ -12,7 +12,6 @@ import { htmlToText } from './_html-to-text.mjs';
 
 const RECRUITEE_HOST_RE = /^[a-z0-9][a-z0-9-]*\.recruitee\.com$/;
 // A `location` string that names no place — treated as absent (see assembleLocation).
-const PLACEHOLDER_LOCATION_RE = /^remote(?:\s+job)?$/i;
 
 function assertRecruiteeUrl(url) {
   let parsed;
@@ -62,6 +61,26 @@ function entryLanguage(entry) {
   return LANGUAGE_RE.test(language) ? language : null;
 }
 
+/**
+ * The posting's ATS-native identity: the tenant label of the board's host
+ * (`<slug>.recruitee.com`, already checked by RECRUITEE_HOST_RE) and the offer's
+ * integer `id` from the payload, never parsed out of a URL, rendered in its one
+ * decimal form as join.mjs does. Every language version of one offer carries the
+ * same identity: they are one posting. A non-integer, unsafe or non-positive id,
+ * or a slug that is missing, padded or carries control characters, gives no
+ * identity, so that row falls back to URL dedup.
+ * Exported for unit tests.
+ *
+ * @param {string | null | undefined} slug
+ * @param {unknown} id
+ * @returns {{ats_provider: 'recruitee', board_slug: string, posting_id: string} | undefined}
+ */
+export function recruiteeListingIdentity(slug, id) {
+  if (typeof slug !== 'string' || slug === '' || slug !== slug.trim() || /[\u0000-\u001f\u007f]/u.test(slug)) return undefined;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return undefined;
+  return { ats_provider: 'recruitee', board_slug: slug, posting_id: String(id) };
+}
+
 /** @type {Provider} */
 export default {
   id: 'recruitee',
@@ -80,6 +99,7 @@ export default {
       allLanguages: ctx?.dedupIncludeLanguage === true,
       preferredLanguageRank: typeof ctx?.preferredLanguageRank === 'function' ? ctx.preferredLanguageRank : null,
       entryLanguage: entryLanguage(entry),
+      boardSlug: new URL(apiUrl).hostname.split('.')[0],
     });
   },
 };
@@ -252,10 +272,9 @@ function containsWholeWord(text, word) {
  * multi-place postings (`grep -l "' · '" providers/*.mjs`), so scan.mjs's
  * location_filter sees every place a multi-location role is open to.
  *
- * Falls back to the single-place logic — explicit `location` (with the
- * top-level `country` appended when the location doesn't already name it),
- * else assembled from city/country, appending "Remote" when `remote` is true
- * — when `locations` yields 0 or 1 distinct names.
+ * Falls back to the single-place logic — explicit `location` (folding top-level
+ * `city`, `country` and `remote` when not already named), else assembled from
+ * `city`, `country` and `remote` — when `locations` yields 0 or 1 distinct names.
  *
  * The joined multi-place path also honors the top-level `remote` flag: it is
  * a separate signal from the named places (a "remote in Germany" entry names
@@ -285,23 +304,16 @@ function assembleLocation(j) {
     const hasRemote = distinctNames.some(n => n.toLowerCase().includes('remote'));
     return j.remote && !hasRemote ? [...distinctNames, 'Remote'].join(' · ') : distinctNames.join(' · ');
   }
-  const city = j.city || '';
-  const country = j.country || '';
-  const remote = j.remote ? 'Remote' : '';
-  // The flat `location` gets the same country fold every `locations[]` entry
-  // gets above — without it a primary place spelled as a city or subdivision
-  // ("London, England") hides the country location_filter matches on.
-  // A `location` that names no place ("Remote job") is treated as absent and
-  // the primary is built from city/country/remote instead.
-  const explicit = typeof j.location === 'string' ? j.location.trim() : '';
-  let primary;
-  if (explicit && !PLACEHOLDER_LOCATION_RE.test(explicit)) {
-    primary = typeof country === 'string' && country.trim() && !containsWholeWord(explicit, country.trim())
-      ? `${explicit}, ${country.trim()}`
-      : explicit;
-  } else {
-    primary = [city, country, remote].filter(Boolean).join(', ');
-  }
+  const city = typeof j.city === 'string' ? j.city.trim() : '';
+  const country = typeof j.country === 'string' ? j.country.trim() : '';
+  // The flat `location` keeps the city, country and Remote the offer also
+  // carries (#7495), each added only when the location does not already name
+  // it, so a "Remote job" placeholder still gains its city and country.
+  const parts = typeof j.location === 'string' && j.location.trim() ? [j.location.trim()] : [];
+  if (city && !parts.some(p => containsWholeWord(p, city))) parts.push(city);
+  if (country && !parts.some(p => containsWholeWord(p, country))) parts.push(country);
+  if (j.remote && !parts.some(p => p.toLowerCase().includes('remote'))) parts.push('Remote');
+  const primary = parts.join(', ');
   // Fewer than 2 distinct `locations[].name` values (so the join above did not
   // fire): still surface further places a multi-location offer lists by
   // city/country, skipping any whose city the primary already names.
@@ -466,10 +478,11 @@ function parseSalary(salary) {
  *
  * @param {any} json
  * @param {string} companyName
- * @param {{allLanguages?: boolean, preferredLanguageRank?: ((language: string) => number)|null, entryLanguage?: string|null}} [options]
- * @returns {Array<{title: string, url: string, company: string, location: string, description?: string, postedAt?: number, salary?: {min: number, max: number, currency: string}, language?: string}>}
+ * @param {{allLanguages?: boolean, preferredLanguageRank?: ((language: string) => number)|null, entryLanguage?: string|null, boardSlug?: string|null}} [options]
+ *   `boardSlug` is the tenant label the board was fetched at; without it no row carries a `listingIdentity`.
+ * @returns {Array<{title: string, url: string, company: string, location: string, description?: string, postedAt?: number, salary?: {min: number, max: number, currency: string}, language?: string, listingIdentity?: {ats_provider: 'recruitee', board_slug: string, posting_id: string}}>}
  */
-export function parseRecruiteeResponse(json, companyName, { allLanguages = false, preferredLanguageRank = null, entryLanguage = null } = {}) {
+export function parseRecruiteeResponse(json, companyName, { allLanguages = false, preferredLanguageRank = null, entryLanguage = null, boardSlug = null } = {}) {
   const offers = json && typeof json === 'object' && Array.isArray(json.offers) ? json.offers : null;
   if (!offers) {
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
@@ -510,6 +523,7 @@ export function parseRecruiteeResponse(json, companyName, { allLanguages = false
     const location = assembleLocation(j);
     const postedAt = toEpochMs(j.published_at);
     const salary = parseSalary(j.salary);
+    const listingIdentity = recruiteeListingIdentity(boardSlug, j.id);
 
     for (const version of languageVersions(j, allLanguages, preferredLanguageRank, entryLanguage)) {
       out.push({
@@ -521,6 +535,7 @@ export function parseRecruiteeResponse(json, companyName, { allLanguages = false
         ...(postedAt !== undefined ? { postedAt } : {}),
         ...(salary ? { salary } : {}),
         ...(version.language ? { language: version.language } : {}),
+        ...(listingIdentity ? { listingIdentity } : {}),
       });
     }
   }

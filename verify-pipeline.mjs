@@ -20,8 +20,9 @@
  * 15. portals.yml entries no provider claims (see #3251)
  * 16. No invisible control characters in tracker cells (error — see #3892)
  * 17. JD archive coverage — check-jd-archive.mjs's findings (warning/error — see #4525)
- * 18. Report completeness for roles-dashboard-consumed fields (warning — fork)
- * 19. Column contract: each roles-view column holds only its own field (error — fork)
+ * 18. Output filename standard — check-output-names.mjs's findings (warning — see #6667)
+ * 19. Report completeness for roles-dashboard-consumed fields (warning — fork)
+ * 20. Column contract: each roles-view column holds only its own field (error — fork)
  *
  * Every error/warning is followed by a one-line `→ fix:` hint (#5796), printed
  * once per kind. Pass --no-hints for the bare, hint-free output.
@@ -51,6 +52,7 @@ import { checkFollowupsSchema } from './stats.mjs';
 import { loadCanonicalStates, stripStatusDecoration } from './tracker-utils.mjs';
 import { checkJdArchive } from './check-jd-archive.mjs';
 import { matchMachineSummary, stripArchivedJd } from './report-format.mjs';
+import { checkOutputNames } from './check-output-names.mjs';
 
 const USAGE = `Usage: node verify-pipeline.mjs [--no-hints]
 
@@ -867,7 +869,19 @@ if (jdArchiveMissing.length === 0 && jdArchiveReviewDue.length === 0 && jdArchiv
     : `All ${jdArchiveResult.reportsScanned} report(s) have an archived JD or a resolvable jds/ capture`);
 }
 
-// --- Check 18: Report completeness for renderer-consumed fields (fork) ---
+// --- Check 18: output filename standard (#6667) ---
+// Soft only: names with no report number keep their legacy form and are not
+// judged. A name that starts with a report number is held to the standard.
+const outputNamesResult = checkOutputNames(join(CAREER_OPS, 'output'), REPORTS_DIR);
+for (const f of outputNamesResult.findings) warn(`output/${f.file}: ${f.message}`,
+  'run node check-output-names.mjs for details; see modes/pdf.md for the naming standard');
+if (outputNamesResult.findings.length === 0) {
+  ok(outputNamesResult.checked === 0
+    ? 'No report-numbered artifacts in output/ — nothing to check for the filename standard'
+    : `All ${outputNamesResult.checked} report-numbered artifact(s) in output/ follow the filename standard`);
+}
+
+// --- Check 19: Report completeness for renderer-consumed fields (fork) ---
 // roles/roles-model.mjs -> parseReport() populates the dashboard columns (Location,
 // Salary, Legitimacy, Work auth, Team, Match %) from specific fields in the
 // report. When one of those is missing the column silently renders "—": the
@@ -946,8 +960,8 @@ for (const e of entries) {
 }
 if (incompleteReports === 0) ok('All referenced reports carry the renderer-consumed fields');
 
-// --- Check 19: Column contract — each roles-view column holds only its own field (fork) ---
-// Check 18 asks "is the field there?"; this asks "is it only that field?".
+// --- Check 20: Column contract — each roles-view column holds only its own field (fork) ---
+// Check 19 asks "is the field there?"; this asks "is it only that field?".
 // Team used to be fed by the **Archetype:** fit verdict, and Location / Salary /
 // Work auth / Risk / Role were free text, so evaluators filled them with pay
 // bands, JD quotes, req IDs and commentary. The shapes live in

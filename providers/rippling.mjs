@@ -285,30 +285,53 @@ export function mergeRipplingDetail(job, detail) {
 }
 
 /**
- * One page of the v2 envelope as `{ rows, rawCount }` — parseRipplingPage plus
- * the posting id fetch() needs for the detail GET. `id` is '' when absent or
- * not a clean UUID, which leaves that posting un-enriched rather than dropped.
- * Throws on a non-`{items[]}` envelope (empty-vs-broken split: `items: []` is a
- * genuinely empty board, anything else unexpected is an error).
- * @param {any} json
- * @param {string} companyName
- * @returns {{rows: Array<{job: {title: string, url: string, company: string, location: string}, id: string}>, rawCount: number}}
+ * The posting's ATS-native identity: the configured board slug and the
+ * posting's own `id` from the payload, never parsed out of a URL. Rippling
+ * ids are opaque strings (UUIDs on live boards), kept exactly as the payload
+ * typed them; identity ids are never coerced (docs/listing-fingerprint.md), so
+ * a non-string id gets none. Returns undefined for an empty, padded or
+ * control-character slug or id, so that row falls back to URL dedup.
+ * Exported for unit tests.
+ *
+ * @param {string | null | undefined} slug
+ * @param {unknown} id
+ * @returns {{ats_provider: 'rippling', board_slug: string, posting_id: string} | undefined}
  */
-function parseRipplingRows(json, companyName) {
+export function ripplingListingIdentity(slug, id) {
+  const clean = (v) => typeof v === 'string' && v !== '' && v === v.trim() && !/[\u0000-\u001f\u007f]/u.test(v);
+  if (!clean(slug) || !clean(id)) return undefined;
+  return { ats_provider: 'rippling', board_slug: /** @type {string} */ (slug), posting_id: /** @type {string} */ (id) };
+}
+
+function containsWholeWord(text, word) {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
+}
+
+function formatLocation(l) {
+  if (!l || typeof l !== 'object') return '';
+  const name = typeof l.name === 'string' ? l.name.trim() : '';
+  const country = typeof l.country === 'string' ? l.country.trim() : '';
+  const assembled = [l.city, l.state, country]
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter(Boolean)
+    .join(', ');
+  const base = name
+    ? (country && !containsWholeWord(name, country) ? `${name}, ${country}` : name)
+    : assembled;
+  const remote = typeof l.workplaceType === 'string' && l.workplaceType.trim().toUpperCase() === 'REMOTE';
+  return remote && !containsWholeWord(base, 'remote') ? (base ? `${base}, Remote` : 'Remote') : base;
+}
+
+function parseRipplingPageInto(json, companyName, slug, byUrl) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.items)) {
     const got = json && typeof json === 'object' ? Object.keys(json).join(', ') : typeof json;
     throw new Error(`rippling: unexpected response — expected items[], got: [${got}]`);
   }
-  const rawCount = json.items.length;
-  /** @type {Array<{job: {title: string, url: string, company: string, location: string}, id: string}>} */
-  const rows = [];
   for (const j of json.items) {
     const title = typeof j?.name === 'string' ? j.name.trim() : '';
     if (!title) continue;
 
-    // url must be an absolute https posting link on ats.rippling.com — Rippling
-    // always serves postings there (no custom-domain case), so an off-host URL
-    // is untrusted and dropped. url is the dedup key.
     let url = '';
     const rawUrl = typeof j?.url === 'string' ? j.url.trim() : '';
     if (rawUrl) {
@@ -321,16 +344,42 @@ function parseRipplingRows(json, companyName) {
     }
     if (!url) continue;
 
-    const locs = Array.isArray(j?.locations) ? j.locations : [];
-    const location = locs
-      .map((l) => (l && typeof l.name === 'string' ? l.name.trim() : ''))
-      .filter(Boolean)
-      .join(' · ');
-
+    const locs = Array.isArray(j?.locations) ? j.locations.map(formatLocation).filter(Boolean) : [];
+    const listingIdentity = ripplingListingIdentity(slug, j?.id);
+    // Fork: the posting id fetch() needs for the detail GET ('' when absent or
+    // not a clean UUID, which leaves that posting un-enriched, not dropped).
     const id = typeof j?.id === 'string' && UUID_RE.test(j.id) ? j.id : '';
-    rows.push({ job: { title, url, location, company: companyName }, id });
+    let entry = byUrl.get(url);
+    if (!entry) {
+      entry = {
+        job: { title, url, location: '', company: companyName, ...(listingIdentity ? { listingIdentity } : {}) },
+        id,
+        locs: [],
+        seenLocs: new Set(),
+      };
+      byUrl.set(url, entry);
+    } else {
+      if (!entry.job.listingIdentity && listingIdentity) entry.job.listingIdentity = listingIdentity;
+      if (!entry.id && id) entry.id = id;
+    }
+    for (const loc of locs) {
+      const key = loc.toLowerCase();
+      if (!entry.seenLocs.has(key)) {
+        entry.seenLocs.add(key);
+        entry.locs.push(loc);
+      }
+    }
   }
-  return { rows, rawCount };
+  return json.items.length;
+}
+
+function finalizeRipplingJobs(byUrl) {
+  const jobs = [];
+  for (const { job, locs } of byUrl.values()) {
+    job.location = locs.join(' · ');
+    jobs.push(job);
+  }
+  return jobs;
 }
 
 /**
@@ -346,19 +395,24 @@ function parseRipplingRows(json, companyName) {
  *               the pipeline/history, never server-fetched here).
  *   - company:  the portal entry name (the feed is per-tenant and carries no
  *               company field, same as recruitee).
- *   - location: every `locations[].name`, joined with ` · ` (a posting can
- *               list more than one place); "" when the array is empty/absent.
+ *   - location: every `locations[]` entry across sibling items sharing a
+ *               posting URL, formatted with country/remote and joined with
+ *               ` · `; "" when the array is empty/absent.
+ *   - listingIdentity: `rippling` / `slug` / the posting's string `id`, when
+ *               the caller passes the board slug (see ripplingListingIdentity).
  *
  * List-level only: description/postedAt/salary come from the per-posting
  * detail document, merged by fetch() via mergeRipplingDetail.
  *
  * @param {any} json
  * @param {string} companyName
- * @returns {{jobs: Array<{title: string, url: string, company: string, location: string}>, rawCount: number}}
+ * @param {string} [slug]  the board slug the page was fetched at
+ * @returns {{jobs: Array<{title: string, url: string, company: string, location: string, listingIdentity?: {ats_provider: string, board_slug: string, posting_id: string}}>, rawCount: number}}
  */
-export function parseRipplingPage(json, companyName) {
-  const { rows, rawCount } = parseRipplingRows(json, companyName);
-  return { jobs: rows.map((r) => r.job), rawCount };
+export function parseRipplingPage(json, companyName, slug) {
+  const byUrl = new Map();
+  const rawCount = parseRipplingPageInto(json, companyName, slug, byUrl);
+  return { jobs: finalizeRipplingJobs(byUrl), rawCount };
 }
 
 /** @type {Provider} */
@@ -386,8 +440,7 @@ export default {
     // swallow its ProbePageBudgetReached rejection, propagate it unwrapped.
     const probing = ctxCap !== Infinity;
 
-    /** @type {Array<{job: {title: string, url: string, company: string, location: string}, id: string}>} */
-    const rows = [];
+    const byUrl = new Map();
     let stopReason = STOP_REASON.COMPLETE;
     let page = 0;
     for (; page < pagesToFetch; page++) {
@@ -403,13 +456,12 @@ export default {
         // surface the failure so scan/portal-health do not record an empty board.
         if (probing || page === 0) throw err;
         const attempts = err?.attempts ?? RETRY_POLICY.retries + 1;
-        console.error(`⚠️  rippling: ${entry.name} truncated at page ${page + 1} of ${pagesToFetch} after ${attempts} attempts (${rows.length} jobs): ${err.message}`);
+        console.error(`⚠️  rippling: ${entry.name} truncated at page ${page + 1} of ${pagesToFetch} after ${attempts} attempts (${byUrl.size} jobs): ${err.message}`);
         stopReason = STOP_REASON.FETCH_ERROR;
         break;
       }
 
-      const { rows: pageRows, rawCount } = parseRipplingRows(json, entry.name);
-      rows.push(...pageRows);
+      const rawCount = parseRipplingPageInto(json, entry.name, slug, byUrl);
 
       // Natural end: the source's own raw row count for this page (before
       // malformed-row filtering) is short of PAGE_SIZE. Break WITHOUT
@@ -419,13 +471,18 @@ export default {
       if (rawCount < PAGE_SIZE) break;
     }
 
+    const jobs = finalizeRipplingJobs(byUrl);
+
     // Only a healthy walk that ran out of its OWN entry.max_pages /
     // DEFAULT_MAX_PAGES budget counts as capped — never a probe's ctx.maxPages
     // cap and never a fetch-error stop: this warning means the ceiling
     // truncated a healthy board, not that the board broke.
-    if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages) {
+    // Never during a probe: on a max_pages: 1 entry the probe's one page is also
+    // the entry's last, so pagesToFetch === maxPages alone cannot tell them
+    // apart (#7180).
+    if (stopReason === STOP_REASON.COMPLETE && page === pagesToFetch && pagesToFetch === maxPages && !probing) {
       stopReason = STOP_REASON.CAP;
-      console.error(`⚠️  rippling: ${entry.name} truncated at max_pages=${maxPages} (${rows.length} jobs) — raise max_pages on this entry for more`);
+      console.error(`⚠️  rippling: ${entry.name} truncated at max_pages=${maxPages} (${byUrl.size} jobs) — raise max_pages on this entry for more`);
     }
 
     // Detail enrichment answers "what does this job say", not "is this
@@ -438,11 +495,12 @@ export default {
       return jobs;
     };
 
-    if (probing) return tagged(rows.map((r) => r.job));
+    if (probing) return tagged(jobs);
 
-    // One GET per distinct id: the list repeats a posting once per location
-    // row, and every row of it gets the same detail.
-    const ids = [...new Set(rows.map((r) => r.id).filter(Boolean))];
+    // One GET per distinct id (fanned-out location rows are already folded
+    // into one posting per URL by parseRipplingPageInto).
+    const entries = [...byUrl.values()];
+    const ids = [...new Set(entries.map((e) => e.id).filter(Boolean))];
     const pending = ids.slice(0, MAX_DETAIL_REQUESTS);
     /** @type {Map<string, any>} */
     const details = new Map();
@@ -477,9 +535,9 @@ export default {
       console.error(`ℹ️  rippling: ${entry.name} enriched ${details.size} of ${ids.length} posting(s)${unreadable}${capped}`);
     }
 
-    return tagged(rows.map((r) => {
-      const detail = r.id ? details.get(r.id) : undefined;
-      return detail ? mergeRipplingDetail(r.job, detail) : r.job;
+    return tagged(entries.map((e) => {
+      const detail = e.id ? details.get(e.id) : undefined;
+      return detail ? mergeRipplingDetail(e.job, detail) : e.job;
     }));
   },
 };
