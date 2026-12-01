@@ -185,7 +185,7 @@ try {
       },
       {
         id: 102,
-        // no title → '' ; no location → '' ; no first_published → postedAt undefined
+        title: 'Undated Role',
         absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/102',
       },
       { id: 103, title: 'Ghost Role' },                                    // no absolute_url — dropped
@@ -236,8 +236,8 @@ try {
     pass('greenhouse.fetch() emits locations for a single location and omits it when empty');
   else fail(`greenhouse.fetch() locations row 0 = ${JSON.stringify(fetched[0]?.locations)}, row 1 = ${JSON.stringify(fetched[1]?.locations)}`);
 
-  if (fetched[1]?.title === '' && fetched[1]?.location === '' && fetched[1]?.postedAt === undefined)
-    pass('greenhouse.fetch() defaults missing title/location to "" and omits postedAt when first_published is absent');
+  if (fetched[1]?.title === 'Undated Role' && fetched[1]?.location === '' && fetched[1]?.postedAt === undefined)
+    pass('greenhouse.fetch() defaults a missing location to "" and omits postedAt when first_published is absent');
   else fail(`greenhouse.fetch() row 1 = ${JSON.stringify(fetched[1])}`);
 
   if (fetched[2]?.postedAt === undefined)
@@ -293,11 +293,15 @@ try {
 
   // Cap: greenhouse keeps the whole body up to FULL_DESCRIPTION_CAP (20000) so
   // the requirements section reaches content/visa filters; only outliers are cut.
+  // The visa line usually closes a JD, and most Greenhouse bodies run past
+  // 4,000 characters, so a cut there hid it from visa_filter.
+  const visaLine = 'Visa sponsorship is not offered for this role.';
   const longBody = await greenhouse.fetch(
     { name: 'Acme', careers_url: 'https://job-boards.greenhouse.io/acme' },
     { fetchJson: async () => ({ jobs: [
       { id: 9, title: 'Long', absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/9', content: '&lt;p&gt;' + 'x'.repeat(25000) + '&lt;/p&gt;' },
       { id: 10, title: 'Typical', absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/10', content: '&lt;p&gt;' + 'y'.repeat(7600) + '&lt;/p&gt;' },
+      { id: 11, title: 'Visa', absolute_url: 'https://job-boards.greenhouse.io/acme/jobs/11', content: '&lt;p&gt;' + 'z'.repeat(5000) + '&lt;/p&gt;&lt;p&gt;' + visaLine + '&lt;/p&gt;' },
     ] }) },
   );
   if (longBody[0]?.description?.length === 20000 && /^x+$/.test(longBody[0].description))
@@ -306,6 +310,9 @@ try {
   if (longBody[1]?.description?.length === 7600)
     pass('greenhouse.fetch() keeps a typical 7.6k-char body whole (no 4000 truncation)');
   else fail(`greenhouse.fetch() typical body length = ${longBody[1]?.description?.length}`);
+  if (longBody[2]?.description?.length > 5000 && longBody[2].description.endsWith(visaLine))
+    pass('greenhouse.fetch() keeps the whole stripped description, including a visa line past 4000 chars');
+  else fail(`greenhouse.fetch() description length = ${longBody[2]?.description?.length}, ends with visa line = ${longBody[2]?.description?.endsWith(visaLine)}`);
 
   // Unit: contentToText contract on the shapes the API can produce.
   if (contentToText(null) === '' && contentToText(undefined) === '' && contentToText(42) === '' && contentToText('') === '')

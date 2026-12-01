@@ -38,10 +38,13 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia, unwrapReportUrlToken, parseMarkdownLinks,
-  extractReqNumber,
+  extractReqNumber, extractCellUrl, isUnsetUrlCell,
 } from './tracker-parse.mjs';
-import { CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS } from './tracker-utils.mjs';
-import { normalizeUrl } from './url-key.mjs';
+import {
+  CONTROL_CHARS, findDeadReportLink, trackerLinkDirsFor, corporateFormTokensMatch, MIN_STEM_CHARS,
+  resolveWorkspaceRoot, containedReportFile, reportUrlToken,
+} from './tracker-utils.mjs';
+import { normalizeUrl, postingUrlRelation } from './url-key.mjs';
 import {
   teamProblem, locationProblem, providerLocationProblem, compProblem, roleProblem, enumProblem,
   WORK_AUTH_LABEL, WORK_AUTH_HEADER, RISK_LEVELS, LEGITIMACY_TIERS,
@@ -167,6 +170,7 @@ for (const line of lines) {
     pdf: parts[COLMAP.pdf],
     report: parts[COLMAP.report],
     notes: COLMAP.notes != null ? (parts[COLMAP.notes] || '') : '',
+    url: COLMAP.url != null ? extractCellUrl(parts[COLMAP.url]) : '',
   });
 }
 
@@ -228,18 +232,39 @@ for (const e of entries) {
     buckets.get(bucketKey).push({ entry: e, companyKey, tokens });
   }
 }
+// Two rows are different openings when they carry distinct requisition IDs,
+// or two posting URLs that name different postings: the rule dedup-tracker.mjs
+// applies before it keeps both rows. A row's posting URL is its URL cell, or
+// else its report's **URL:** header (the default tracker has no URL cell). A
+// missing ID or URL is not enough to rule out a duplicate.
+const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
+const postingUrls = new Map();
+function postingUrl(e) {
+  if (!isUnsetUrlCell(e.url)) return e.url;
+  if (!postingUrls.has(e.report)) {
+    let url = '';
+    try {
+      url = reportUrlToken(containedReportFile(e.report, REPORTS_ROOT));
+    } catch {
+      // Unreadable report: no URL is known, so the pair still warns.
+    }
+    postingUrls.set(e.report, url);
+  }
+  return postingUrls.get(e.report);
+}
+function distinctOpenings(a, b) {
+  const reqA = extractReqNumber(a.notes);
+  const reqB = extractReqNumber(b.notes);
+  if (reqA && reqB && reqA !== reqB) return true;
+  return postingUrlRelation(postingUrl(a), postingUrl(b)) === 'distinct';
+}
 for (const [key, group] of companyRoleMap) {
   if (group.length > 1) {
     let hasPossibleDuplicate = false;
 
     for (let i = 0; i < group.length && !hasPossibleDuplicate; i++) {
       for (let j = i + 1; j < group.length; j++) {
-        const reqA = extractReqNumber(group[i].notes);
-        const reqB = extractReqNumber(group[j].notes);
-
-        // Distinct known requisition IDs mean distinct openings.
-        // Missing IDs are not enough to rule out a duplicate.
-        if (!reqA || !reqB || reqA === reqB) {
+        if (!distinctOpenings(group[i], group[j])) {
           hasPossibleDuplicate = true;
           break;
         }
@@ -248,7 +273,7 @@ for (const [key, group] of companyRoleMap) {
 
     if (hasPossibleDuplicate) {
       warn(`Possible duplicates: ${group.map(e => `#${e.num}`).join(', ')} (${group[0].company} — ${group[0].role})`,
-        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column so they stay distinct");
+        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct");
       dupes++;
     }
   }
@@ -268,11 +293,9 @@ for (const group of [...roleMap.values()].flatMap(buckets => [...buckets.values(
           || !corporateFormTokensMatch(left.tokens, right.tokens)) continue;
       const a = left.entry;
       const b = right.entry;
-      const reqA = extractReqNumber(a.notes);
-      const reqB = extractReqNumber(b.notes);
-      if (reqA && reqB && reqA !== reqB) continue;
+      if (distinctOpenings(a, b)) continue;
       warn(`Possible duplicates: #${a.num}, #${b.num} (${a.company} — ${a.role})`,
-        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column so they stay distinct");
+        "run node dedup-tracker.mjs --dry-run to preview a merge; if they are genuinely different openings, put each req/job ID in the notes column or each posting URL in its report so they stay distinct");
       dupes++;
     }
   }
@@ -806,7 +829,10 @@ async function checkPortalsCoverage() {
           : `All ${enabled} enabled portals.yml entries resolve to a provider`);
       }
     } catch (err) {
-      warn(`Portal coverage check could not run: ${err.message}`,
+      // A check that could not run is a failed check, as for the sync check
+      // below: warn() leaves the exit code at 0, so a portals.yml that no longer
+      // parses read as a pass, and its unknown-provider errors went unreported.
+      error(`Portal coverage check could not run — portals.yml was NOT checked: ${err.message}`,
            "check portals.yml parses as YAML and run node audit-portals.mjs for the underlying error");
     }
   }

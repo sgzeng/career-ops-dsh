@@ -47,10 +47,10 @@
 
 import { fetchJsonWithRetry, sleep } from './_http.mjs';
 import { htmlToText, FULL_DESCRIPTION_CAP } from './_html-to-text.mjs';
+import { ripplingBoardSlug } from './_rippling-board.mjs';
 
 const CAREERS_HOST = 'ats.rippling.com';
 const API_BASE = `https://${CAREERS_HOST}/api/v2/board`;
-const SLUG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 const UUID_RE = /^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/;
 
 // Detail GETs in flight at once — same small-batch politeness as
@@ -110,17 +110,16 @@ function resolveSlug(entry) {
   }
   if (parsed.protocol !== 'https:') return null;
   if (parsed.hostname !== CAREERS_HOST) return null;
-  const segment = parsed.pathname.split('/').filter(Boolean)[0] || '';
-  if (!SLUG_RE.test(segment)) return null;
-  return segment;
+  // A locale or /embed/ in front of the slug is read past (see _rippling-board.mjs).
+  return ripplingBoardSlug(parsed.pathname);
 }
 
 /** Build one page's board API URL for a validated slug. */
 function apiUrlForSlug(slug, page) {
   // slug is config-derived (portals.yml careers_url), already restricted to
-  // SLUG_RE's charset — plain encodeURIComponent here is defense-in-depth,
-  // not a host-controlled response field that would need a surrogate-safe
-  // encoder with a drop-the-posting fallback.
+  // the slug charset in _rippling-board.mjs — plain encodeURIComponent here is
+  // defense-in-depth, not a host-controlled response field that would need a
+  // surrogate-safe encoder with a drop-the-posting fallback.
   const encodedSlug = encodeURIComponent(slug);
   const apiUrl = new URL(`${API_BASE}/${encodedSlug}/jobs`);
   apiUrl.searchParams.set('page', String(page));

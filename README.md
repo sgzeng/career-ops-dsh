@@ -320,6 +320,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | [`discover`](modes/discover.md) | Resolve a list of company names to scannable ATS boards. Previews by default; adds them to `portals.yml` only with `--write` (zero-token) |
 | [`li-posts`](modes/li-posts.md) | Find LinkedIn hiring-manager posts through your logged-in Chrome (manual; Mac only) |
 | [`pipeline`](modes/pipeline.md) | Process pending URLs from the inbox (`data/pipeline.md`) |
+| [`capture`](modes/capture.md) | Record a posting in the inbox (plus its JD text when you have it) without evaluating it. For "save this for later" |
 | [`triage`](modes/triage.md) | Fast first-pass go/no-go score from `modes/_brief.md`, before a full evaluation (writes no files) |
 | [`batch`](modes/batch.md) | Evaluate many postings with headless workers (parallel with Claude, one at a time with other CLIs) |
 | [`titles`](modes/titles.md) | Suggest adjacent job titles from your CV to broaden the search |
@@ -390,6 +391,7 @@ All of them share one router, `.agents/skills/career-ops/SKILL.md`, and the same
 | [`upskill`](modes/upskill.md) | Skill-gap analysis across your evaluated reports |
 | [`training`](modes/training.md) | Evaluate a course or certification against your North Star |
 | [`project`](modes/project.md) | Evaluate a portfolio project idea |
+| [`ideas`](modes/ideas.md) | Project and certification ideas (free & paid) to close a JD's skill gaps |
 
 **System**
 

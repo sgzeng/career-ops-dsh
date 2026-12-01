@@ -2,10 +2,11 @@
 // Only a real HTTP 404 may advance a miss counter. Throttles, transport
 // failures and DNS errors mean "unknown", never "dead".
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { tryAcquireDirLockSync } from './lib/dir-lock.mjs';
 import { lockDirFor } from './pipeline-lock.mjs';
+import { renameSyncWithRetry } from './lib/rename-retry.mjs';
 
 export const DEAD_BOARD_HEADER = 'ats\tboard\tmisses\tlast_checked';
 export const DEAD_BOARD_MISSES = 3;
@@ -137,8 +138,10 @@ export function saveDeadBoards(file, rows) {
     const body = [...merged.values()]
       .sort((a, b) => a.ats.localeCompare(b.ats) || a.board.localeCompare(b.board))
       .map((row) => `${row.ats}\t${row.board}\t${row.misses}\t${new Date(row.lastChecked).toISOString()}`);
-    const tmp = `${file}.${process.pid}.tmp`;
+    // One writer at a time (the lock above), so one temp name is enough; it is
+    // also the path tests/scan-ats-full-outage-checkpoint.test.mjs blocks.
+    const tmp = `${file}.tmp`;
     writeFileSync(tmp, `${DEAD_BOARD_HEADER}\n${body.length ? `${body.join('\n')}\n` : ''}`, 'utf8');
-    renameSync(tmp, file);
+    renameSyncWithRetry(tmp, file);
   });
 }

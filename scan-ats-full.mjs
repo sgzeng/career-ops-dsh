@@ -189,7 +189,11 @@ const RESOLVER_FAILURE_LIMIT = 50;
 // allows one directory. Any 200 or 404 in between resets the count, so the
 // scattered 403s a healthy sweep sees (1-17 per run, the board answering 200
 // later) never accumulate.
+
 export const SWEEP_REFUSAL_LIMIT = 25;
+
+// Fork: ats-vendor.mjs labels whose upstream provider the fork replaced.
+const FORK_VENDOR_PROVIDER = Object.freeze({ 'adp-workforcenow': 'adp' });
 const SWEEP_COOLDOWN_BASE_MS = 15_000;
 const SWEEP_COOLDOWN_MAX_MS = 120_000;
 
@@ -1845,9 +1849,13 @@ export async function runHistorySeedScan(seeds, providers, opts, ctx, processJob
   const capped = [...grouped.values()].flatMap((group) => sampleCompanies(group, opts.limit, opts.shuffle));
   const scannable = [];
   for (const seed of capped) {
-    const provider = providers.get(seed.vendor);
+    // Fork: ats-vendor.mjs labels workforcenow.adp.com 'adp-workforcenow', a
+    // provider the fork deleted (tests/fork-provider-guard.test.mjs); the fork's
+    // providers/adp.mjs reads the same boards.
+    const providerId = FORK_VENDOR_PROVIDER[seed.vendor] ?? seed.vendor;
+    const provider = providers.get(providerId);
     if (!provider) continue;
-    const entry = { name: seed.company, careers_url: seed.careersUrl, provider: seed.vendor };
+    const entry = { name: seed.company, careers_url: seed.careersUrl, provider: providerId };
     try {
       // probeConfirmed: the host was verified as SuccessFactors from its page,
       // equivalent to an explicit `provider:` in portals.yml (bypasses URL detect).
@@ -2423,6 +2431,9 @@ async function main() {
   // the signal number, which is also what lets ops/daily-scan.sh recognise the
   // limit (142 from the alarm). In --json mode the web layer reads a well-formed
   // PARTIAL result (`stoppedEarly: true`) from stdout and the exit stays 0.
+  // Set once the sweep has loaded dead-boards.tsv: a stop signal saves what the
+  // run has learned about dead boards so far (upstream #7771).
+  let flushDeadBoards = () => {};
   let stopping = false;
   const onStopSignal = async (signal) => {
     // Once main() has settled, its complete result (or its error) is already
@@ -2449,6 +2460,7 @@ async function main() {
     // saved, as `partialSave`, for the web layer.
     let checkpointAvailable = false;
     try {
+      if (!opts.dryRun) flushDeadBoards();
       // --liveness verifies before any write, and a stop cannot run that check.
       if (!opts.dryRun && !opts.liveness && kept.length) {
         await persistOffers(kept);
@@ -2513,7 +2525,8 @@ async function main() {
       process.exit(exitCode);
     }
   };
-  for (const signal of ['SIGTERM', 'SIGALRM']) {
+  // SIGINT (Ctrl-C) too, as upstream #7771 does for a plain run.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGALRM']) {
     // SIGALRM does not exist on Windows; a signal this platform cannot deliver is simply not handled.
     try { process.on(signal, () => { onStopSignal(signal); }); } catch { /* unsupported here */ }
   }
@@ -2698,6 +2711,8 @@ async function main() {
     const sweepStats = { requests: 0, throttledResponses: 0 };
     // This source's slice of the provider id cache (provider-id-cache.mjs).
     const sourceCtx = observeCtx({ ...ctx, idCache: idCaches.forProvider(source.provider.id) }, sweepStats);
+    // Upstream #7771: a stop signal also saves the dead-board memory this sweep built.
+    flushDeadBoards = () => saveDeadBoardsBestEffort(deadBoards);
     let consecutiveResolverFailures = 0;
     let resolverOutage = false;
     // The board whose failure tripped the breaker. `name` is only the ATS

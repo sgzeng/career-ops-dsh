@@ -118,9 +118,26 @@ with a one-line reason and the post's quoted line.
 
 - **Hard DQ** from `modes/_brief.md`: quote the line that triggers it, log to
   `data/discard.log`, and do not write a pipeline row.
-- **Duplicates**: `node precheck-duplicate.mjs --company "<company>" --title "<role>" --url "<job url>" --json`.
+- **Duplicates**: write `{"company": "…", "title": "…", "url": "…"}` (add `"req"` when the
+  post names one) with your file tool and run the duplicate check from `modes/pdf.md`
+  step 2 with that file's path in place of `{json-file}`. Never type post text into a
+  command line, not even inside quotes (`modes/oferta.md`, **Command arguments**).
   If it matches a tracker row, do not add a pipeline row. Update only contacts.
-  Pass `--url`: the `--req` match only reads tracker Notes.
+  Pass `url`: the `req` match only reads tracker Notes.
+
+  ```bash
+  node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { spawnSync } from "node:child_process";
+  const p = JSON.parse(readFileSync(process.argv[1] ?? 0, "utf8"));
+  const fail = msg => { console.error("precheck-duplicate: " + msg); process.exit(1); };
+  if (p === null || typeof p !== "object" || Array.isArray(p)) fail("the JSON file must hold one object");
+  for (const k of ["company", "title"]) if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string");
+  const args = ["precheck-duplicate.mjs", "--company=" + p.company, "--title=" + p.title];
+  for (const k of ["req", "url"]) if (p[k] != null) { if (typeof p[k] !== "string" || p[k].trim() === "") fail(k + " must be a non-empty string"); args.push("--" + k + "=" + p[k]); }
+  process.exit(spawnSync(process.execPath, args, { stdio: "inherit" }).status ?? 1);
+  ' {json-file}
+  ```
 - **Contact**: `node contact-lookup.mjs --company "<company>" --summary` to see
   a saved contact at the same company; reuse the row instead of adding a duplicate.
 - **Outbound job link** (when the post links one): `node fetch-jd.mjs <url>` first

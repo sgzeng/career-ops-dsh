@@ -26,7 +26,8 @@
  * saveSeedState() is called.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { renameSyncWithRetry } from '../lib/rename-retry.mjs';
 import { dirname } from 'node:path';
 import {
   DEAD_BOARD_RECHECK_DAYS,
@@ -335,7 +336,7 @@ export function saveLiveBoards(file, rows) {
     .map((r) => `${r.seed}\t${r.company}\t${r.vendor}\t${r.board}\t${new Date(r.lastSeen).toISOString()}`);
   const tmp = `${file}.tmp`;
   writeFileSync(tmp, `${LIVE_BOARD_HEADER}\n${body.length ? `${body.join('\n')}\n` : ''}`, 'utf8');
-  renameSync(tmp, file);
+  renameSyncWithRetry(tmp, file);
 }
 
 /**

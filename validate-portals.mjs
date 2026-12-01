@@ -234,6 +234,7 @@ const KNOWN_COMPANY_KEYS = new Set([
   'company_eid', // providers/jobvite.mjs: explicit company eid (no network lookup)
   'adp', // providers/adp.mjs: { cid, ccId } for a branded careers_url with provider: adp
   'filter_on', // upstream: scan.mjs #3438, gate on a field_filters block instead of the title
+  'title_filter', // upstream: scan.mjs #7244, a per-entry title_filter replaces the global one
 ]);
 
 // A provider's own config block is keyed by its id (`phenom:`, `ultipro:`,
@@ -924,6 +925,19 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
           if (name !== 'title' && !isObject(block)) {
             add(errors, `${base}.filter_on`, `filter_on "${name}" has no field_filters.${name} block`);
           }
+        }
+      }
+
+      // #7244. Per-entry title_filter replaces top-level title_filter for this entry.
+      if (entry.title_filter !== undefined) {
+        if (!isObject(entry.title_filter)) {
+          add(errors, `${base}.title_filter`, 'title_filter must be an object');
+        } else {
+          rejectUnknownFields(entry.title_filter, `${base}.title_filter`, TITLE_FILTER_FIELDS, errors);
+          warnBareStringKeywords(entry.title_filter, `${base}.title_filter`, warnings);
+          validateKeywordList(entry.title_filter.positive, `${base}.title_filter.positive`, errors);
+          validateKeywordList(entry.title_filter.negative, `${base}.title_filter.negative`, errors);
+          validateKeywordList(entry.title_filter.seniority_boost, `${base}.title_filter.seniority_boost`, errors);
         }
       }
 
