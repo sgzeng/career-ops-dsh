@@ -48,6 +48,20 @@
 //     careers_url: https://vrfi1sk8a0.jobs.feishu.cn
 //     keywords: ["AI", "大模型"]
 //     max_pages: 5
+//
+// TikTok (lifeattiktok.com, verified live 2026-11-30) runs the same ATSX backend
+// on its own API host: POST https://api.lifeattiktok.com/api/v1/public/supplier/
+// search/job/posts with a `website-path: tiktok` header, same request body and
+// `job_post_list` / `count` response. Its reqs are NOT on jobs.bytedance.com
+// (e.g. "Research Engineer Graduate (Agentic Arch) - 2027 Start (PhD)", A70921A,
+// is only here). Differences: one `city_info` object (with a state / country
+// parent chain) instead of `city_list`, no `publish_time`, and an unfiltered
+// query already returns every recruitment type. Detail page:
+// https://lifeattiktok.com/search/{id}.
+//
+//   - name: TikTok
+//     careers_url: https://lifeattiktok.com
+//     max_pages: 45
 
 import { MACOS_BROWSER_LIKE_USER_AGENT, sleep } from './_http.mjs';
 import { safeEncodeURIComponent } from './_safe-url.mjs';
@@ -70,6 +84,9 @@ const PAGE_CONCURRENCY = 4;
 // live) while accepting the shared macOS variant. The distinction is
 // load-bearing, not cosmetic.
 
+// TikTok's careers site (see header): same ATSX API on its own host.
+const TIKTOK_ORIGIN = 'https://lifeattiktok.com';
+
 /**
  * Keep host validation shared by detect() and fetch(): an explicit provider
  * selection bypasses detect(), so fetch() must enforce the same SSRF boundary.
@@ -83,7 +100,49 @@ function resolveFeishuOrigin(value) {
   if (url.protocol !== 'https:') return null;
   const isByteDanceOwn = url.hostname === 'jobs.bytedance.com';
   const isSharedTenant = url.hostname.endsWith('.jobs.feishu.cn');
+  if (url.hostname === 'lifeattiktok.com' || url.hostname === 'www.lifeattiktok.com') return TIKTOK_ORIGIN;
   return isByteDanceOwn || isSharedTenant ? url.origin : null;
+}
+
+
+/**
+ * Per-host request details for a resolved origin.
+ * @param {string} origin
+ * @returns {{ api: string, headers: Record<string, string> }}
+ */
+function feishuEndpoint(origin) {
+  if (origin === TIKTOK_ORIGIN) {
+    return {
+      api: 'https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts',
+      headers: { 'website-path': 'tiktok', 'origin': TIKTOK_ORIGIN, 'referer': `${TIKTOK_ORIGIN}/` },
+    };
+  }
+  return { api: `${origin}/api/v1/search/job/posts`, headers: { 'referer': `${origin}/` } };
+}
+
+/**
+ * Detail-page URL for a posting id (already URL-encoded) on a resolved origin.
+ * @param {string} origin
+ * @param {string} encodedId
+ */
+function feishuDetailUrl(origin, encodedId) {
+  if (origin === TIKTOK_ORIGIN) return `${origin}/search/${encodedId}`;
+  if (origin === 'https://jobs.bytedance.com') return `${origin}/experienced/position/${encodedId}/detail`;
+  return `${origin}/index/position/${encodedId}/detail`;
+}
+
+/**
+ * `city_info` (lifeattiktok.com) is one location with a parent chain
+ * (city → state → country); English names first, like city_list.
+ * @param {any} info
+ */
+function cityInfoText(info) {
+  const parts = [];
+  for (let node = info, depth = 0; node && depth < 4; node = node.parent, depth++) {
+    const name = node.en_name || node.i18n_name || node.name;
+    if (name) parts.push(name);
+  }
+  return parts.join(', ');
 }
 
 /**
@@ -110,19 +169,19 @@ export function parseFeishuJobsResponse(json, companyName, origin) {
       // en_name first: location_filter matches English city names ("San Jose"), and the
       // localized `name` is Chinese on jobs.bytedance.com (圣何塞), which no US rule can match.
       ? p.city_list.map((c) => c?.en_name || c?.name).filter(Boolean).join('/')
-      : '';
+      : (p.city_info ? cityInfoText(p.city_info) : '');
     const category = p?.job_category?.name || '';
-    const recruitType = p?.recruit_type?.name || '';
+    const recruitType = p?.recruit_type?.name || p?.recruit_type?.en_name || '';
+    const subject = p?.job_subject?.en_name || '';
     jobs.push({
       title,
-      url: origin === 'https://jobs.bytedance.com'
-        ? `${origin}/experienced/position/${encodedId}/detail`
-        : `${origin}/index/position/${encodedId}/detail`,
+      url: feishuDetailUrl(origin, encodedId),
       company: companyName,
       location: cities,
       description: [
         category && `类别: ${category}`,
         recruitType && `类型: ${recruitType}`,
+        subject && `Program: ${subject}`,
         p.description,
         p.requirement,
       ].filter(Boolean).join('\n').slice(0, 4000),
@@ -144,9 +203,9 @@ export default {
   async fetch(entry, ctx) {
     const origin = resolveFeishuOrigin(entry.careers_url);
     if (!origin) {
-      throw new Error('feishu-jobs: careers_url must use HTTPS on jobs.bytedance.com or a *.jobs.feishu.cn tenant');
+      throw new Error('feishu-jobs: careers_url must use HTTPS on jobs.bytedance.com, lifeattiktok.com or a *.jobs.feishu.cn tenant');
     }
-    const api = `${origin}/api/v1/search/job/posts`;
+    const { api, headers: hostHeaders } = feishuEndpoint(origin);
 
     const rawKeywords = Array.isArray(entry.feishu_jobs_keywords) ? entry.feishu_jobs_keywords : entry.keywords;
     const keywords = Array.isArray(rawKeywords) && rawKeywords.length
@@ -178,7 +237,7 @@ export default {
           'content-type': 'application/json',
           'accept': 'application/json',
           'user-agent': MACOS_BROWSER_LIKE_USER_AGENT,
-          'referer': `${origin}/`,
+          ...hostHeaders,
         },
         body: JSON.stringify({
           limit: PAGE_SIZE,

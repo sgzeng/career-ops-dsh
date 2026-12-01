@@ -531,6 +531,61 @@ try {
   } else {
     fail('feishu-jobs.fetch() swallowed a first-request failure');
   }
+
+  // TikTok (lifeattiktok.com): same ATSX API on its own host + website-path header.
+  {
+    const tk = feishu.detect({ name: 'TikTok', careers_url: 'https://lifeattiktok.com' });
+    if (tk && tk.url === 'https://lifeattiktok.com') pass('feishu-jobs.detect() claims lifeattiktok.com');
+    else fail(`feishu-jobs.detect() on lifeattiktok.com returned ${JSON.stringify(tk)}`);
+
+    const www = feishu.detect({ name: 'TikTok', careers_url: 'https://www.lifeattiktok.com/search' });
+    if (www && www.url === 'https://lifeattiktok.com') pass('feishu-jobs.detect() folds www.lifeattiktok.com onto the canonical origin');
+    else fail(`feishu-jobs.detect() on www.lifeattiktok.com returned ${JSON.stringify(www)}`);
+
+    if (feishu.detect({ name: 'X', careers_url: 'https://evil.example/lifeattiktok.com' }) === null
+        && feishu.detect({ name: 'X', careers_url: 'https://lifeattiktok.com.evil.example' }) === null) {
+      pass('feishu-jobs.detect() rejects lookalike lifeattiktok hosts');
+    } else {
+      fail('feishu-jobs.detect() accepted a lookalike lifeattiktok host');
+    }
+
+    const tiktokPayload = { code: 0, data: { count: 1, job_post_list: [{
+      id: '7669824354636613941',
+      title: 'Research Engineer Graduate (Agentic Arch) - 2027 Start (PhD)',
+      description: 'Agentic Arch team.',
+      requirement: 'PhD.',
+      recruit_type: { id: '201', name: null, en_name: 'Regular' },
+      job_subject: { en_name: 'PhD Graduates - 2027 Start' },
+      city_info: { en_name: 'San Jose', parent: { en_name: 'California', parent: { en_name: 'United States of America', parent: null } } },
+    }] } };
+    const tj = parseFeishuJobsResponse(tiktokPayload, 'TikTok', 'https://lifeattiktok.com').jobs[0];
+    if (tj?.url === 'https://lifeattiktok.com/search/7669824354636613941') pass('parseFeishuJobsResponse() builds the lifeattiktok detail URL');
+    else fail(`parseFeishuJobsResponse() TikTok URL = ${JSON.stringify(tj?.url)}`);
+    if (tj?.location === 'San Jose, California, United States of America') pass('parseFeishuJobsResponse() reads city_info with its state / country chain');
+    else fail(`parseFeishuJobsResponse() TikTok location = ${JSON.stringify(tj?.location)}`);
+    if (tj?.description.includes('类型: Regular') && tj?.description.includes('Program: PhD Graduates - 2027 Start')) {
+      pass('parseFeishuJobsResponse() falls back to recruit_type.en_name and keeps job_subject');
+    } else {
+      fail(`parseFeishuJobsResponse() TikTok description = ${JSON.stringify(tj?.description)}`);
+    }
+
+    let tkUrl = null; let tkHeaders = null;
+    const tkCtx = {
+      sleep: async () => {},
+      fetchJson: async (url, opts) => { tkUrl = url; tkHeaders = opts.headers; return tiktokPayload; },
+    };
+    const tkJobs = await feishu.fetch({ name: 'TikTok', careers_url: 'https://lifeattiktok.com' }, tkCtx);
+    if (tkUrl === 'https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts') pass('feishu-jobs.fetch() posts to the lifeattiktok API host');
+    else fail(`feishu-jobs.fetch() TikTok API = ${tkUrl}`);
+    if (tkHeaders?.['website-path'] === 'tiktok' && tkHeaders?.referer === 'https://lifeattiktok.com/'
+        && tkHeaders?.['user-agent'] === MACOS_BROWSER_LIKE_USER_AGENT) {
+      pass('feishu-jobs.fetch() sends website-path, referer and the macOS UA to lifeattiktok');
+    } else {
+      fail(`feishu-jobs.fetch() TikTok headers = ${JSON.stringify(tkHeaders)}`);
+    }
+    if (tkJobs.length === 1) pass('feishu-jobs.fetch() returns lifeattiktok postings');
+    else fail(`feishu-jobs.fetch() returned ${tkJobs.length} TikTok jobs`);
+  }
 } catch (e) {
   fail(`feishu-jobs provider tests crashed: ${e.message}`);
 }
