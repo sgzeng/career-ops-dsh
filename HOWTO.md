@@ -116,10 +116,13 @@ node discover-ats.mjs --in /tmp/ws.yml --write                            # 写�
 工作目录 `career-ops`。目标：把阶段 1 写进 `data/pipeline.md` 的新岗位走一遍
 `modes/pipeline.md`，再补 WebSearch 覆盖不到的公司，最后重渲染 `../roles.html` 并在 chat 里给简报。
 
-**效率规则**：条目数 > 2 时，JD 抓取、打分、写报告这类批量步骤用 `Workflow` 工具起 dynamic workflow
-（`pipeline()` 处理有依赖的流程，`parallel()` 处理互相独立的公司搜索），只把结构化结果
-（score、hard_stops、report 正文）带回主会话。主会话负责领号、写 `reports/`、写 tracker、跑 `merge-tracker.mjs`，
-subagent 不碰这些文件。liveness 用 `check-liveness.mjs`（零 token 批量），不用套 workflow。
+**效率规则**（细则在 `_custom.md` → Pipeline Rules → Stage-2 run economy）：
+- 先跑零 token 的 `node ops/stage2-prepass.mjs`：去重（tracker、同批次、discard.log，含跨域名的同一 posting ID）
+  和硬性排除句子（clearance / 公民 / 不担保 / 出口管制）都在这一步标出来。
+- **主会话不读 JD 正文。** triage 和全量评估都交给 subagent（`Workflow` 或 `Agent`；模型由用户指定），
+  主会话只传行信息（行号、URL、公司、标题、jd 路径），只收回 `_custom.md` 规定的一行结果。
+  评估 subagent 把报告草稿写到主会话给的临时路径，主会话负责领号、把草稿移进 `reports/`、写 tracker、跑 `merge-tracker.mjs`。
+- liveness 用 `check-liveness.mjs`（零 token 批量），在后台跑，同时做 triage。
 
 **硬规则**：不要在这个会话里跑 `npm run scan` / `node scan.mjs` / `node scan-ats-full.mjs`。
 
@@ -127,6 +130,7 @@ subagent 不碰这些文件。liveness 用 `check-liveness.mjs`（零 token 批�
 - **禁止仅凭标题、雇主名、公司类型、地点或 pipeline 备注排除**。标题或雇主名只能用来决定抓取顺序，不能替代读 JD。
 - 读取顺序：**先读备注里的 `jd: local:jds/stage1/<文件>`**（阶段 1 已存好原文，不要重抓；报告的 JD 原文段从这里复制）。只有 `jd: unread` 的才走 `fetch-jd.mjs` → `check-liveness.mjs` 对应的 API → Playwright → WebFetch。LinkedIn 按 AGENTS.md 的 LinkedIn JD loading guard；用户 Chrome 已登录时可用其登录态读取。
 - JD 读完后，跳过理由必须引用 JD 原文里的句子（例如 "requires TS/SCI"、"8+ years"、"lead a team of"）。引用不到就不算排除。
+- 例外：prepass 标为 `confirm-blocker` 的行，脚本已经读过整篇缓存 JD 并给出原句；agent 读这句原句和它在缓存文件里的那一行（`grep -n`）就算满足门禁。原句不满足 Hard blockers 的照常 triage。
 - 读不到 JD 的（登录墙、骨架、404 之外的不确定）保持 `[!]` 并注明 `JD unavailable`，不得标记为跳过或失效。
 - 每条 posting 的读取结果（读到 / 读不到 / 页面状态）写进 `data/discard.log` 或报告头 `**Verification:**`，便于事后核对。
 这个沙箱 VM 的 egress 拒绝 ATS API 域名，会失败且看起来像配置坏了。发现是阶段 1 的活。
@@ -163,9 +167,12 @@ awk -F'\t' -v d="$(date +%F)" '$2==d' data/scan-history.tsv   # 今天的新行
 对 `data/pipeline.md` 里 `## Pending` 段的 `- [ ]` 条目，执行 `/career-ops pipeline`。
 按 `modes/pipeline.md` 走，规则以 `_custom.md` 为准：
 
-1. **Liveness**：note 里有 `liveness active <今天>` 的行跳过（阶段 1 已查）。其余行跑 `check-liveness.mjs --file <tmp>`。LinkedIn 帖子链接（`linkedin.com/posts/…`）不做 liveness，报告头写 `post-sourced`（`_custom.md` → Pipeline Rules）。
-2. **Hard blockers 先查**（`_custom.md` → Hard blockers），只能基于已读完的 JD 正文（见上面「JD 门禁」）。不合格的按 `modes/pipeline.md` 的 Discard log 格式记 `data/discard.log`，不打分，并引用 JD 原句。
-3. **Triage**（`_brief.md`）。不合格同上，记 discard log。
+0. **Prepass**：`node ops/stage2-prepass.mjs`（加 `--include-held` 连 `[!]` 行一起查）。按它的分组处理：
+   `skip-duplicate` 直接记重复、不读 JD；`check-duplicate` 对一下地点 / req 再定；`confirm-blocker` 确认原句；
+   `triage` / `fetch-jd` 交给 triage subagent。
+1. **Liveness**：note 里有 `liveness active <今天>` 的行跳过（阶段 1 已查）。其余行在后台跑 `check-liveness.mjs --file <tmp>`，同时做第 2、3 步；全量评估要等它的结果。LinkedIn 帖子链接（`linkedin.com/posts/…`）不做 liveness，报告头写 `post-sourced`（`_custom.md` → Pipeline Rules）。
+2. **Hard blockers 先查**（`_custom.md` → Hard blockers），只能基于已读完的 JD 正文（见上面「JD 门禁」）或 prepass 给出的原句。不合格的按 `modes/pipeline.md` 的 Discard log 格式记 `data/discard.log`，不打分，并引用 JD 原句。
+3. **Triage**（`_brief.md`），由 subagent 做，每个 subagent 5–8 行，只返回每行一行的结果。不合格同上，记 discard log。
 4. **过了 triage 的做 A–G 全量评估**：`reserve-report-num.mjs` 领号，打分用 `_custom.md` → Scoring Rules，报告格式用 `_custom.md` → Report contents（含 JD 原文段）。
 5. **写 tracker**：只走 `batch/tracker-additions/*.tsv` + `node merge-tracker.mjs`，不手改 `applications.md`。状态用 `templates/states.yml` 的规范值，新评估 = `Evaluated`。
 6. 收尾：`node reconcile-pipeline.mjs`、`node verify-pipeline.mjs`（0 errors）、释放没用上的号。
@@ -178,13 +185,15 @@ awk -F'\t' -v d="$(date +%F)" '$2==d' data/scan-history.tsv   # 今天的新行
 - Google / DeepMind / YouTube 不再 WebSearch（阶段 1 直接读 Google 公开的 feed）。Microsoft、Qualcomm、GitHub 也已经移到阶段 1。
 - GH / Ashby / Lever 的 `site:` 查询已关（`enabled: false`）：阶段 1 每周扫这三个整个公开目录。
 - 不要 WebFetch 大 board 的 API（Anthropic、OpenAI、Zscaler 这类），WebFetch 会静默丢行。大 board 是阶段 1 的活。
-- WebSearch 命中的 URL 必须先过 liveness（`node check-liveness.mjs <url>`），搜索索引会滞后几周。
+- WebSearch 命中的 URL 先写进一个临时文件（每行 `url | 公司 | 标题`），跑 `node ops/stage2-prepass.mjs --input <文件>` 去重，
+  再过 liveness（`node check-liveness.mjs <url>`），搜索索引会滞后几周。
 - 多家公司要搜时用 `parallel()`，每家一个 subagent，只返回命中的 URL、标题、摘要。liveness 和写回 `pipeline.md` 仍在主会话做。
 
 ### 5. 去重
 
-`scan.mjs` 和 `merge-tracker.mjs` 按 URL、requisition ID、公司 + 标题去重。手动加的岗位在写入前先用
-`node precheck-duplicate.mjs --company "<c>" --title "<t>" --req "<id>" --url "<u>" --json` 查一遍。
+`scan.mjs` 和 `merge-tracker.mjs` 按 URL、requisition ID、公司 + 标题去重。阶段 2 开头的 `ops/stage2-prepass.mjs`
+再查一遍（另外能认出跨域名的同一 posting ID，以及 `discard.log` 里已经判过的岗位）。手动加的单个岗位在写入前用
+`precheck-duplicate.mjs` 的 JSON 文件命令（`modes/pdf.md` 第 2 步；公司、标题、URL 写进 JSON 文件，不上命令行）查一遍，多个就用 `--input`。
 公司名的括号后缀自动折叠。品牌和法人名不同的，在 `portals.yml → company_aliases` 加一行。
 
 ### 6. 删除submitted stale/closed 的job
