@@ -772,6 +772,69 @@ async function fetchHireHiveJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
   }
 }
 
+/**
+ * Shape one amazon.jobs search record into a jd-mode result. Pure — exported for
+ * tests. The search JSON carries the whole posting (HTML description, basic and
+ * preferred qualifications), so no page read is needed. Null unless the answer
+ * lists the posting the URL names.
+ * @param {any} json - the search.json answer
+ * @param {string} id - the numeric job id (`id_icims`)
+ * @param {string} postingUrl
+ * @param {number} [textCap]
+ */
+export function normalizeAmazonJob(json, id, postingUrl, textCap = JD_TEXT_CAP) {
+  const job = Array.isArray(json?.jobs) ? json.jobs.find((j) => String(j?.id_icims) === String(id)) : null;
+  if (!job) return null;
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const sections = [
+    ['', jdHtmlToText(job.description)],
+    ['Basic qualifications', jdHtmlToText(job.basic_qualifications)],
+    ['Preferred qualifications', jdHtmlToText(job.preferred_qualifications)],
+  ].filter(([, body]) => body);
+  if (!sections.length) return null;
+  // `locations` is a list of JSON strings, one per office the posting can be
+  // filled in; fall back to the single normalized_location when it is absent.
+  const places = [];
+  for (const raw of Array.isArray(job.locations) ? job.locations : []) {
+    try {
+      const o = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const place = [str(o?.city), str(o?.normalizedStateName)].filter(Boolean).join(', ');
+      if (place && !places.includes(place)) places.push(place);
+    } catch { /* skip an unparseable entry */ }
+  }
+  const location = places.join(' | ') || str(job.normalized_location);
+  const meta = [];
+  if (location) meta.push(`Location: ${location}`);
+  if (str(job.posted_date)) meta.push(`Posted: ${str(job.posted_date).replace(/\s+/g, ' ')}`);
+  if (str(job.job_category)) meta.push(`Category: ${str(job.job_category)}`);
+  const body = sections.map(([label, text]) => (label ? `${label}\n${text}` : text)).join('\n\n');
+  return {
+    url: postingUrl,
+    title: compactText(str(job.title), 300),
+    text: compactText([meta.join('\n'), body].filter(Boolean).join('\n\n'), textCap),
+  };
+}
+
+async function fetchAmazonJd(apiUrl, id, postingUrl, textCap, timeoutMs) {
+  if (rejectPrivateOrInvalid(apiUrl)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(apiUrl, {
+      // zstd is not offered: amazon.jobs' zstd answer is cut at 1 KB with a 200.
+      headers: { accept: 'application/json', 'accept-encoding': 'gzip, deflate, br', 'user-agent': DEFAULT_USER_AGENT },
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) return await discard(res);
+    return normalizeAmazonJob(await res.json(), id, postingUrl, textCap);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // `JobLocationType` as the board labels it. The page maps the number in script
 // it loads from elsewhere, so this was read off rendered pages: on 2026-10-29,
 // of 103 postings read in a browser, the 41 with 1 showed "On-site", the 6
@@ -1036,6 +1099,8 @@ async function fetchWorkableJd(resolved, postingUrl, textCap, timeoutMs) {
  * entries rather than widening the shared signature.
  */
 export const JD_FETCHERS = {
+  amazon: (resolved, url, textCap, timeoutMs) =>
+    fetchAmazonJd(resolved.apiUrl, resolved.parts.id, url, textCap, timeoutMs),
   workable: fetchWorkableJd,
   'workable-short': fetchWorkableJd,
   workday: (resolved, url, textCap, timeoutMs) =>

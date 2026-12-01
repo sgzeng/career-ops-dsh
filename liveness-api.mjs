@@ -387,6 +387,31 @@ const ATS_PROVIDERS = [
     },
   },
   {
+    id: 'amazon',
+    // amazon.jobs/{locale}/jobs/{id}[/{slug}]. There is no per-posting endpoint;
+    // the public search JSON (the one providers/amazon.mjs scans) answers a
+    // `base_query` of the posting id with the full record, JD body included. The
+    // search can miss a live posting, so only a hit counts: an empty answer
+    // stays inconclusive and the browser rung decides, as before.
+    // The API host is fixed, so the page URL's host never reaches the request.
+    // accept-encoding is pinned because amazon.jobs' zstd answer is cut at 1 KB
+    // with a 200 (see providers/_http.mjs).
+    match(u) {
+      const host = u.hostname.toLowerCase();
+      if (host !== 'amazon.jobs' && !host.endsWith('.amazon.jobs')) return null;
+      const m = u.pathname.match(/^\/[a-z]{2}(?:-[A-Za-z]{2})?\/jobs\/(\d{6,12})(?:\/[^/]*)?\/?$/);
+      return m ? { id: m[1] } : null;
+    },
+    api: ({ id }) => `https://www.amazon.jobs/en/search.json?result_limit=10&base_query=${id}`,
+    headers: { 'accept-encoding': 'gzip, deflate, br' },
+    api404Authoritative: false,
+    async interpret(res, { id }) {
+      let json;
+      try { json = await res.json(); } catch { return null; }
+      return classifyAmazonPosting(json, id);
+    },
+  },
+  {
     id: 'hibob',
     // {tenant}.careers.hibob.com/jobs/{uuid}[/apply], the URL providers/hibob.mjs
     // writes. The posting page reads only this per-posting endpoint and, when
@@ -975,6 +1000,19 @@ export function classifyVdabVacancy(json, id, httpStatus = 200) {
 }
 
 /**
+ * Classify one amazon.jobs search answer (see the `amazon` entry). Live only when
+ * the list carries the posting the URL names (`id_icims`); absence is not proof
+ * of closure, so it returns null.
+ * @param {any} json
+ * @param {string} id
+ */
+export function classifyAmazonPosting(json, id) {
+  if (!Array.isArray(json?.jobs)) return null;
+  const hit = json.jobs.find((j) => String(j?.id_icims) === String(id));
+  return hit ? { result: 'active', code: 'amazon_api_ok', reason: 'amazon.jobs search lists the posting (live)' } : null;
+}
+
+/**
  * Classify one HireHive per-posting API answer (see the `hirehive` entry).
  * A 200 counts only when the body is the posting the URL names.
  * @param {any} json
@@ -1154,6 +1192,7 @@ export function isAtsPosting(url) {
 // One ATS per line, in alphabetical order: PRs that add different ATSes then
 // touch different lines, which reduces merge conflicts.
 export const JD_TEXT_API_ATS = new Set([
+  'amazon',
   'ashby',
   'greenhouse',
   'greenhouse-embedded',
