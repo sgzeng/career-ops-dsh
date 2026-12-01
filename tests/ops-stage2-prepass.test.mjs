@@ -114,7 +114,7 @@ test('blocker quotes: real clauses from discarded postings', () => {
   assert.deepEqual(kinds('This position requires that the candidate selected be a US Citizen.'), ['citizenship']);
   assert.deepEqual(kinds('Redwood Credit Union is not offering Visa transfers and/or sponsorships for this position.'), ['no-sponsorship']);
   assert.deepEqual(kinds('Bonus eligible You Will Receive The Following Benefits Medical, Dental, and Vision Insurance Applicants must be currently authorized to work in the US on a full-time basis now and in the future.'), ['no-sponsorship']);
-  assert.deepEqual(kinds('This offer of employment is contingent upon the applicant being eligible to access U.S. export-controlled technology.'), ['export-control']);
+  assert.deepEqual(kinds('Applicants must be a U.S. person to access export-controlled technology.'), ['export-control']);
   assert.deepEqual(kinds('Applicants must be U.S. persons as defined by ITAR.'), ['export-control']);
 });
 
@@ -130,6 +130,15 @@ test('blocker quotes: preferences, boilerplate and commentary are not blockers',
   assert.equal(hard('No visa sponsorship, citizenship, or security clearance requirement was stated in the posting.').length, 0);
   assert.equal(hard('Will you now or in the future require sponsorship for employment visa status?').length, 0);
   assert.equal(hard('Visa sponsorship is available for this role.').length, 0);
+  // EAR / export-licence conditions are evaluated as usual (the user's rule, 2026-11-30); quoted as soft.
+  for (const t of [
+    'This offer of employment is contingent upon the applicant being eligible to access U.S. export-controlled technology.',
+    'Please note that any offer of employment may be conditioned on your authorization to receive software or technology controlled under these U.S. export laws without sponsorship for an export license.',
+    'This position requires access to technology and/or source code subject to U.S. export control laws.',
+  ]) {
+    const q = blockerQuotes(t);
+    assert.ok(q.length > 0 && q.every((x) => x.soft), t);
+  }
 });
 
 test('blocker quotes read only the JD section and cap two quotes per kind', () => {

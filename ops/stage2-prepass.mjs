@@ -28,7 +28,9 @@
  *      the sentence that triggered, so the agent confirms one sentence against
  *      modes/_custom.md → Hard blockers instead of reading the whole JD.
  *      A sentence that also says "preferred / a plus / desired" is printed as
- *      `soft`: that is not a blocker, the row goes to triage as usual.
+ *      `soft`: that is not a blocker, the row goes to triage as usual. So is an
+ *      EAR / export-licence condition without ITAR or a U.S.-person requirement
+ *      (the user's rule, 2026-11-30): the report names it under risks.
  *      Years and Staff+ titles are deliberately NOT checked here: the Staff+
  *      rule has a fresh-PhD exception that needs a reader.
  *
@@ -273,7 +275,7 @@ const EEO_RE = /\b(without regard|regardless of|regard to|discriminat\w*|equal (
 // a "not mentioned" remark, or an application-form question.
 const META_RE = /\b(no (mention|language|statement)s?|mentioned|not stated|not found|in the posting|posting text|silent on|either way|does not (explicitly )?state|neutral|not required|will you|do you|are you)\b/i;
 
-/** Each category: `hit` must match; `not` vetoes and `need` must match in a window around it. */
+/** Each category: `hit` must match; `not` vetoes and `need` must match in a window around it; without `softUnless` in that window the quote is soft. */
 export const BLOCKER_RULES = [
   {
     kind: 'clearance',
@@ -296,6 +298,9 @@ export const BLOCKER_RULES = [
     kind: 'export-control',
     hit: /\bITAR\b|\bEAR\b|\bexport[- ](control(led)?|administration regulations|laws?|regulations?|licen[cs]e)\b/i,
     need: /\b(U\.?S\.? persons?|licen[cs]e|citizen\w*|permanent resident|authori[sz]\w*|eligib\w*|requires? access|contingent|must)\b/i,
+    // modes/_custom.md → Hard blockers (2026-11-30): an EAR / export-licence
+    // condition is evaluated as usual; only ITAR or a U.S.-person requirement blocks.
+    softUnless: /\bITAR\b|\b(must|required to|need to) be (a )?U\.?S\.? persons?\b|\bU\.?S\.? persons? only\b|\bonly U\.?S\.? persons?\b/i,
   },
 ];
 
@@ -337,7 +342,8 @@ export function blockerQuotes(jdText) {
       if (META_RE.test(win) || rule.not?.test(win)) continue;
       if (rule.need && !rule.need.test(win)) continue;
       if ((per[rule.kind] = (per[rule.kind] || 0) + 1) > 2) continue;
-      const soft = SOFT_BEFORE_RE.test(s.slice(Math.max(0, m.index - 100), m.index)) || SOFT_AFTER_RE.test(s.slice(end));
+      const soft = SOFT_BEFORE_RE.test(s.slice(Math.max(0, m.index - 100), m.index)) || SOFT_AFTER_RE.test(s.slice(end))
+        || Boolean(rule.softUnless && !rule.softUnless.test(win));
       out.push({ kind: rule.kind, quote: clip(s, m.index), soft });
     }
   }
