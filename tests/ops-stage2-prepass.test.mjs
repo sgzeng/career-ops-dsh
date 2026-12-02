@@ -141,6 +141,30 @@ test('blocker quotes: preferences, boilerplate and commentary are not blockers',
   }
 });
 
+test('blocker quotes: strong DL-framework / inference-engine experience is a blocker unless optional', () => {
+  const kinds = (t) => blockerQuotes(t).filter((q) => !q.soft).map((q) => q.kind);
+  // Real clauses (jds/stage1, 2026-11).
+  assert.deepEqual(kinds('Strong experience in developing or using deep learning frameworks (e.g. PyTorch, JAX, TensorFlow, ONNX, etc) or inference engines and runtimes such as vLLM, SGLang, and MLC.'), ['dl-framework']);
+  assert.deepEqual(kinds('Deep expertise in PyTorch or JAX, including distributed computing features.'), ['dl-framework']);
+  assert.deepEqual(kinds('Expertise in deep learning frameworks and tensor libraries like PyTorch, TensorFlow, JAX/FLAX.'), ['dl-framework']);
+  // Familiarity, "at least one framework" and a bare strength word elsewhere in the sentence are not it.
+  for (const t of [
+    'Experience with at least one deep learning framework (e.g., PyTorch, JAX, or equivalent).',
+    'Strong programming skills in Python and/or C++, and experience with a deep learning framework such as PyTorch or JAX.',
+    'Familiarity with machine learning and deep learning frameworks such as PyTorch, TensorFlow, JAX, vLLM.',
+    'Technical Mastery: Strong hands-on capabilities in Python and modern ML/DL frameworks (e.g., PyTorch, Transformers).',
+    'Strong experience in fuzzing and program analysis; PyTorch is used by our internal tools.',
+  ]) assert.deepEqual(kinds(t), [], t);
+  // Optional wording or a Preferred heading makes it soft.
+  const soft = (t) => { const q = blockerQuotes(t).filter((x) => x.kind === 'dl-framework'); return q.length > 0 && q.every((x) => x.soft); };
+  assert.ok(soft('Strong experience in deep learning frameworks such as PyTorch is a plus.'));
+  assert.ok(soft('Nice to have: deep experience with inference engines such as vLLM or SGLang.'));
+  assert.ok(soft('Minimum Qualifications\n- PhD in Computer Science\nPreferred Qualifications\n- Strong experience in developing or using deep learning frameworks (e.g. PyTorch, JAX)'));
+  assert.ok(soft('What we need to see\n- BS in CS\nWays to stand out from the crowd\n- Expertise in training frameworks and inference engines'));
+  // …and the same clause under a required heading stays hard.
+  assert.deepEqual(kinds('Preferred Qualifications\n- Rust\nMinimum Qualifications\n- Strong experience in developing or using deep learning frameworks (e.g. PyTorch, JAX)'), ['dl-framework']);
+});
+
 test('blocker quotes read only the JD section and cap two quotes per kind', () => {
   const doc = '# Role\n\n**Notes:** requires TS/SCI per recruiter\n\n## Job Description (scraped 2026-11-29)\n\n'
     + 'Active Secret clearance required.\nMust hold a Top Secret clearance.\nTS/SCI with polygraph required.\n';

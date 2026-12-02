@@ -23,7 +23,7 @@
  *        MAYBE   similar title or parent organisation: informational only.
  *
  *   2. Does the cached JD state a hard blocker?  (clearance, citizenship,
- *      no sponsorship, export control)
+ *      no sponsorship, export control, DL-framework expertise)
  *      Reads the `jd: local:jds/stage1/<file>` cache stage 1 wrote and prints
  *      the sentence that triggered, so the agent confirms one sentence against
  *      modes/_custom.md → Hard blockers instead of reading the whole JD.
@@ -31,6 +31,10 @@
  *      `soft`: that is not a blocker, the row goes to triage as usual. So is an
  *      EAR / export-licence condition without ITAR or a U.S.-person requirement
  *      (the user's rule, 2026-11-30): the report names it under risks.
+ *      Also a hard blocker (the user's rule, 2026-12-01): a required "strong / deep
+ *      experience" in developing or using deep-learning frameworks (PyTorch, JAX,
+ *      TensorFlow, ONNX) or inference engines (vLLM, SGLang, MLC). Quoted as `soft`
+ *      when the clause sits under a Preferred / Nice-to-have / Ways-to-stand-out heading.
  *      Years and Staff+ titles are deliberately NOT checked here: the Staff+
  *      rule has a fresh-PhD exception that needs a reader.
  *
@@ -275,6 +279,20 @@ const EEO_RE = /\b(without regard|regardless of|regard to|discriminat\w*|equal (
 // a "not mentioned" remark, or an application-form question.
 const META_RE = /\b(no (mention|language|statement)s?|mentioned|not stated|not found|in the posting|posting text|silent on|either way|does not (explicitly )?state|neutral|not required|will you|do you|are you)\b/i;
 
+// Section headings: a clause under "Preferred Qualifications" / "Nice to have" /
+// "Ways to stand out" is soft, one under "Minimum Qualifications" / "What we need
+// to see" is required. The later heading wins; only `sectionAware` rules use it.
+const SOFT_HEAD_RE = /\b(preferred|nice[- ]to[- ]have|bonus|desired|ways to stand out|extra credit)\b/gi;
+const HARD_HEAD_RE = /\b(minimum|basic|required|what we need to see|requirements|what you(?:'ll| will) bring|(?<!preferred |desired |bonus )qualifications)\b/gi;
+
+/** `soft` | `hard` | null: which kind of heading comes last in `text`. */
+function lastHeading(text) {
+  const last = (re) => { let i = -1; for (const m of text.matchAll(re)) i = m.index; return i; };
+  const soft = last(SOFT_HEAD_RE);
+  const hard = last(HARD_HEAD_RE);
+  return soft < 0 && hard < 0 ? null : soft > hard ? 'soft' : 'hard';
+}
+
 /** Each category: `hit` must match; `not` vetoes and `need` must match in a window around it; without `softUnless` in that window the quote is soft. */
 export const BLOCKER_RULES = [
   {
@@ -301,6 +319,16 @@ export const BLOCKER_RULES = [
     // modes/_custom.md → Hard blockers (2026-11-30): an EAR / export-licence
     // condition is evaluated as usual; only ITAR or a U.S.-person requirement blocks.
     softUnless: /\bITAR\b|\b(must|required to|need to) be (a )?U\.?S\.? persons?\b|\bU\.?S\.? persons? only\b|\bonly U\.?S\.? persons?\b/i,
+  },
+  {
+    // modes/_custom.md → Hard blockers (2026-12-01): a required "strong / deep
+    // experience in developing or using deep learning frameworks … or inference
+    // engines and runtimes" is out of reach. Needs a strength word ("Familiarity
+    // with" and "experience with at least one framework" are not it), and a
+    // Preferred / Nice-to-have section makes it soft.
+    kind: 'dl-framework',
+    hit: /\b(?:(?:strong|deep|extensive|solid|proven|significant|in-depth|advanced|expert)\W+(?:\w+\W+){0,2}?(?:experience|expertise|background|knowledge|proficiency)|(?:expertise|mastery)\s+(?:in|of|with|on)\b)[^.;]{0,100}?\b(?:deep[- ]learning frameworks?|DL frameworks?|ML frameworks?|inference (?:engines?|runtimes?|frameworks?|libraries|servers?)|training frameworks?|PyTorch|JAX|TensorFlow|ONNX|vLLM|SGLang|MLC)\b/i,
+    sectionAware: true,
   },
 ];
 
@@ -332,7 +360,11 @@ function clip(s, index, max = 240) {
 export function blockerQuotes(jdText) {
   const out = [];
   const per = {};
+  let section = null;
   for (const s of sentences(jdBody(jdText))) {
+    // A short line with no sentence end is a heading: it sets the section for what follows.
+    const heading = s.length < 80 && !/[.;]$/.test(s) ? lastHeading(s) : null;
+    if (heading) section = heading;
     if (EEO_RE.test(s)) continue;
     for (const rule of BLOCKER_RULES) {
       const m = rule.hit.exec(s);
@@ -343,7 +375,8 @@ export function blockerQuotes(jdText) {
       if (rule.need && !rule.need.test(win)) continue;
       if ((per[rule.kind] = (per[rule.kind] || 0) + 1) > 2) continue;
       const soft = SOFT_BEFORE_RE.test(s.slice(Math.max(0, m.index - 100), m.index)) || SOFT_AFTER_RE.test(s.slice(end))
-        || Boolean(rule.softUnless && !rule.softUnless.test(win));
+        || Boolean(rule.softUnless && !rule.softUnless.test(win))
+        || Boolean(rule.sectionAware && (lastHeading(s.slice(0, m.index)) || section) === 'soft');
       out.push({ kind: rule.kind, quote: clip(s, m.index), soft });
     }
   }
@@ -418,8 +451,8 @@ const USAGE = `Usage:
 
 Zero-token, read-only stage-2 prepass: flags pending rows that duplicate a
 tracker row or another row of the batch, and quotes hard-blocker sentences
-(clearance, citizenship, no sponsorship, export control) from the stage-1 JD
-cache. Writes nothing.`;
+(clearance, citizenship, no sponsorship, export control, deep-learning framework /
+inference-engine expertise) from the stage-1 JD cache. Writes nothing.`;
 
 if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2);
